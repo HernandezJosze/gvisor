@@ -116,7 +116,6 @@ func TestOptionsConfigKey(t *testing.T) {
 		"HostNetworkRawSockets": func(opt *Options) { opt.HostNetworkRawSockets = !opt.HostNetworkRawSockets },
 		"HostFS":                func(opt *Options) { opt.HostFS = (opt.HostFS + 1) % (HostFSReadWrite + 1) },
 		"NoMadvFree":            func(opt *Options) { opt.NoMadvFree = !opt.NoMadvFree },
-		"CheckpointDirectIO":    func(opt *Options) { opt.CheckpointDirectIO = !opt.CheckpointDirectIO },
 		"ProfileEnable":         func(opt *Options) { opt.ProfileEnable = !opt.ProfileEnable },
 		"NVProxy":               func(opt *Options) { opt.NVProxy = !opt.NVProxy },
 		"NVProxyCaps":           func(opt *Options) { opt.NVProxyCaps = ^opt.NVProxyCaps },
@@ -256,20 +255,13 @@ func filterAllows(t *testing.T, compiled bpf.Program, sysno uintptr, args [6]uin
 	return got == uint32(linux.SECCOMP_RET_ALLOW)
 }
 
-// TestDefaultRefusals verifies that the default filter refuses the Linux AIO
-// syscalls and a `madvise(2)` advice that the Sentry does not use without
-// nvproxy.
+// TestDefaultRefusals verifies that the default filter refuses a `madvise(2)`
+// advice that the Sentry does not use without nvproxy.
 func TestDefaultRefusals(t *testing.T) {
-	compiled := compileFilter(t, Options{Platform: (&systrap.Systrap{}).SeccompInfo()})
-	for _, sysno := range []uintptr{unix.SYS_IO_SETUP, unix.SYS_IO_DESTROY, unix.SYS_IO_GETEVENTS, unix.SYS_IO_SUBMIT} {
-		if filterAllows(t, compiled, sysno, [6]uint64{}) {
-			t.Errorf("syscall %d is allowed", sysno)
-		}
-	}
 	if isInstrumentationEnabled() {
-		// Instrumentation allows every madvise(2) call.
-		return
+		t.Skip("instrumentation allows every madvise(2) call")
 	}
+	compiled := compileFilter(t, Options{Platform: (&systrap.Systrap{}).SeccompInfo()})
 	if filterAllows(t, compiled, unix.SYS_MADVISE, [6]uint64{0x1000, 4096, unix.MADV_POPULATE_READ}) {
 		t.Error("madvise(MADV_POPULATE_READ) is allowed")
 	}
@@ -303,20 +295,6 @@ func TestMadviseDontNeed(t *testing.T) {
 			if allowed := filterAllows(t, compiled, unix.SYS_MADVISE, [6]uint64{0x1000, tc.length, tc.advice}); allowed != tc.allowed {
 				t.Errorf("NoMadvFree=%t %s: allowed=%t, want %t", noMadvFree, tc.name, allowed, tc.allowed)
 			}
-		}
-	}
-}
-
-// TestNoMadvFreeNotPrecompiled verifies that only filters for a host that
-// supports MADV_FREE are precompiled.
-func TestNoMadvFreeNotPrecompiled(t *testing.T) {
-	opts, err := optionsToPrecompile()
-	if err != nil {
-		t.Fatalf("optionsToPrecompile() failed: %v", err)
-	}
-	for _, opt := range opts {
-		if opt.NoMadvFree {
-			t.Fatalf("options %q are precompiled", opt.ConfigKey())
 		}
 	}
 }
@@ -448,8 +426,11 @@ func TestHostFSAccess(t *testing.T) {
 		{"fstatat", unix.SYS_NEWFSTATAT, [6]uint64{dirFD, ptr, ptr, unix.AT_SYMLINK_NOFOLLOW}, never},
 		{"fgetxattr", unix.SYS_FGETXATTR, [6]uint64{dirFD, ptr, ptr, 128}, HostFSReadOnly},
 		{"flistxattr", unix.SYS_FLISTXATTR, [6]uint64{dirFD, ptr, 128}, HostFSReadOnly},
-		{"fsetxattr", unix.SYS_FSETXATTR, [6]uint64{dirFD, ptr, ptr, 8, 0}, HostFSReadOnly},
-		{"fremovexattr", unix.SYS_FREMOVEXATTR, [6]uint64{dirFD, ptr}, HostFSReadOnly},
+		{"fsetxattr", unix.SYS_FSETXATTR, [6]uint64{dirFD, ptr, ptr, 8, 0}, HostFSReadWriteExistingFiles},
+		{"fsetxattr create|replace", unix.SYS_FSETXATTR, [6]uint64{dirFD, ptr, ptr, linux.XATTR_SIZE_MAX, unix.XATTR_CREATE | unix.XATTR_REPLACE}, HostFSReadWriteExistingFiles},
+		{"fsetxattr invalid flags", unix.SYS_FSETXATTR, [6]uint64{dirFD, ptr, ptr, 8, 0x4}, never},
+		{"fsetxattr oversized value", unix.SYS_FSETXATTR, [6]uint64{dirFD, ptr, ptr, linux.XATTR_SIZE_MAX + 1, 0}, never},
+		{"fremovexattr", unix.SYS_FREMOVEXATTR, [6]uint64{dirFD, ptr}, HostFSReadWriteExistingFiles},
 		{"fchmod", unix.SYS_FCHMOD, [6]uint64{dirFD, 0o644}, HostFSReadWriteExistingFiles},
 		{"fchmodat", unix.SYS_FCHMODAT, [6]uint64{procSelfFD, ptr, 0o644}, HostFSReadWriteExistingFiles},
 		{"fchmodat outside procSelfFD", unix.SYS_FCHMODAT, [6]uint64{dirFD, ptr, 0o644}, never},

@@ -42,7 +42,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/seqnum"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	tcpiptestutil "gvisor.dev/gvisor/pkg/tcpip/testutil"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp/test/e2e"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp/testing/context"
@@ -6153,6 +6152,14 @@ func TestDefaultBufferSizes(t *testing.T) {
 	checkSendBufferSize(t, ep, tcp.DefaultSendBufferSize)
 	checkRecvBufferSize(t, ep, tcp.DefaultReceiveBufferSize)
 
+	var rs tcpip.TCPReceiveBufferSizeRangeOption
+	if err := s.TransportProtocolOption(tcp.ProtocolNumber, &rs); err != nil {
+		t.Fatalf("TransportProtocolOption(%d, &%T): %s", tcp.ProtocolNumber, rs, err)
+	}
+	if got, want := rs.Max, 32<<20; got != want {
+		t.Errorf("got default receive buffer max = %d, want = %d", got, want)
+	}
+
 	// Change the default send buffer size.
 	{
 		opt := tcpip.TCPSendBufferSizeRangeOption{
@@ -6538,13 +6545,19 @@ func TestPathMTUDiscovery(t *testing.T) {
 			} else {
 				defer p.Release()
 			}
+			// The first packet precedes more buffered data, including when
+			// retransmission splits it to fit the smaller MTU.
+			mask := ^header.TCPFlagPsh
+			if i == 0 {
+				mask |= header.TCPFlagPsh
+			}
 			checker.IPv4(t, p,
 				checker.PayloadLen(size+header.TCPMinimumSize),
 				checker.TCP(
 					checker.DstPort(context.TestPort),
 					checker.TCPSeqNum(seqNum),
 					checker.TCPAckNum(uint32(iss)),
-					checker.TCPFlagsMatch(header.TCPFlagAck, ^header.TCPFlagPsh),
+					checker.TCPFlagsMatch(header.TCPFlagAck, mask),
 				),
 			)
 			seqNum += uint32(size)
@@ -7130,8 +7143,8 @@ func TestListenBacklogFull(t *testing.T) {
 // TestListenNoAcceptMulticastBroadcastV4 makes sure that TCP segments with a
 // non unicast IPv4 address are not accepted.
 func TestListenNoAcceptNonUnicastV4(t *testing.T) {
-	multicastAddr := tcpiptestutil.MustParse4("224.0.1.2")
-	otherMulticastAddr := tcpiptestutil.MustParse4("224.0.1.3")
+	multicastAddr := netip.AddrFrom4([4]byte{224, 0, 1, 2})
+	otherMulticastAddr := netip.AddrFrom4([4]byte{224, 0, 1, 3})
 	subnet := context.StackAddrWithPrefix.Masked()
 	subnetBroadcastAddr := header.IPv4SubnetBroadcast(subnet)
 
@@ -7244,8 +7257,8 @@ func TestListenNoAcceptNonUnicastV4(t *testing.T) {
 // TestListenNoAcceptMulticastBroadcastV6 makes sure that TCP segments with a
 // non unicast IPv6 address are not accepted.
 func TestListenNoAcceptNonUnicastV6(t *testing.T) {
-	multicastAddr := tcpiptestutil.MustParse6("ff0e::101")
-	otherMulticastAddr := tcpiptestutil.MustParse6("ff0e::102")
+	multicastAddr := netip.MustParseAddr("ff0e::101")
+	otherMulticastAddr := netip.MustParseAddr("ff0e::102")
 
 	tests := []struct {
 		name    string
